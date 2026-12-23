@@ -15,7 +15,7 @@ import {CompactWidget, MediumWidget} from './components/MiniWidgets';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PixelWeatherCard} from './components/PixelWeatherCard';
 import {PWAInstallButton} from './components/PWAInstallButton';
-import {TimelineIcon} from './components/TimelineIcon';
+import {WeeklyForecast} from './components/WeeklyForecast';
 import {WidgetStudioView} from './components/WidgetStudioView';
 import {SCENE_PALETTES} from './lib/palettes';
 import {
@@ -152,6 +152,7 @@ export default function App() {
   const [selectedHour, setSelectedHour] = useState<number>(new Date().getHours());
   const [hasUserScrubbed, setHasUserScrubbed] = useState(false);
   const [isPlayingDay, setIsPlayingDay] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'live' | 'bright' | 'rain' | 'storm' | 'snow'>('live');
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,7 +164,63 @@ export default function App() {
   );
 
   const activeWeather = weatherById[activeLocation.id];
-  const activeHourPoint = activeWeather?.hourly[selectedHour] ?? activeWeather?.hourly[0];
+
+  // Derived visual weather only when user explicitly selects a Scene preview
+  const displayWeather = useMemo<WeatherData | undefined>(() => {
+    if (!activeWeather || previewMode === 'live') return activeWeather;
+    return {
+      ...activeWeather,
+      hourly: activeWeather.hourly.map((h) => {
+        if (previewMode === 'bright') {
+          return {
+            ...h,
+            mood: 'bright',
+            weatherCode: 1,
+            precipitationMm: 0,
+            conditionLabel: 'Bright spells (preview)',
+            icon: 'sun',
+            isHatched: false,
+          };
+        }
+        if (previewMode === 'rain') {
+          return {
+            ...h,
+            mood: 'rain',
+            weatherCode: 63,
+            precipitationMm: 3.4,
+            windKph: Math.max(h.windKph, 18),
+            conditionLabel: 'Rain (preview)',
+            icon: 'rain',
+            isHatched: true,
+          };
+        }
+        if (previewMode === 'storm') {
+          return {
+            ...h,
+            mood: 'storm',
+            weatherCode: 95,
+            precipitationMm: 6.2,
+            windKph: Math.max(h.windKph, 32),
+            conditionLabel: 'Thunderstorm (preview)',
+            icon: 'rain',
+            isHatched: true,
+          };
+        }
+        return {
+          ...h,
+          mood: 'snow',
+          weatherCode: 75,
+          precipitationMm: 2.8,
+          windKph: Math.max(h.windKph, 14),
+          conditionLabel: 'Snowfall (preview)',
+          icon: 'snow',
+          isHatched: true,
+        };
+      }),
+    };
+  }, [activeWeather, previewMode]);
+
+  const activeHourPoint = displayWeather?.hourly[selectedHour] ?? displayWeather?.hourly[0];
   const palette = SCENE_PALETTES[activeHourPoint?.mood ?? 'mist'];
 
   // Persist user preferences in localStorage
@@ -300,6 +357,7 @@ export default function App() {
   const handleSnapLive = () => {
     setIsPlayingDay(false);
     setHasUserScrubbed(false);
+    setPreviewMode('live');
     if (activeWeather) {
       setSelectedHour(activeWeather.currentHour);
     }
@@ -354,12 +412,12 @@ export default function App() {
         className="relative flex min-h-screen w-full items-center justify-center p-4 transition-colors duration-500"
         style={{backgroundColor: palette.backdrop}}
       >
-        {activeWeather ? (
+        {displayWeather ? (
           <>
             {standaloneSize === 'square' && (
               <div className="w-full max-w-[440px]">
                 <PixelWeatherCard
-                  weather={activeWeather}
+                  weather={displayWeather}
                   selectedHour={selectedHour}
                   onSelectHour={handleSelectHour}
                   unit={unit}
@@ -369,7 +427,7 @@ export default function App() {
             {standaloneSize === 'medium' && (
               <div className="w-full max-w-[480px]">
                 <MediumWidget
-                  weather={activeWeather}
+                  weather={displayWeather}
                   unit={unit}
                   selectedHour={selectedHour}
                   onClick={handleExitStandalone}
@@ -379,7 +437,7 @@ export default function App() {
             {standaloneSize === 'compact' && (
               <div className="w-full max-w-[230px]">
                 <CompactWidget
-                  weather={activeWeather}
+                  weather={displayWeather}
                   unit={unit}
                   selectedHour={selectedHour}
                   onClick={handleExitStandalone}
@@ -414,11 +472,6 @@ export default function App() {
       </div>
     );
   }
-
-  // Daily range helper for 7-day forecast visual bars
-  const weekMin = activeWeather ? Math.min(...activeWeather.daily.map((d) => d.tempMinC)) : 0;
-  const weekMax = activeWeather ? Math.max(...activeWeather.daily.map((d) => d.tempMaxC)) : 20;
-  const weekSpan = Math.max(1, weekMax - weekMin);
 
   const navItems: {id: AppTab; label: string; Icon: typeof CloudSun}[] = [
     {id: 'forecast', label: 'Forecast', Icon: CloudSun},
@@ -526,12 +579,12 @@ export default function App() {
           </div>
         )}
 
-        {activeWeather && activeTab === 'forecast' && activeHourPoint && (
+        {activeWeather && displayWeather && activeTab === 'forecast' && activeHourPoint && (
           <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-12">
             {/* LEFT: Hero Interactive Pixel Weather Card */}
             <section className="mx-auto w-full max-w-[490px] lg:col-span-6 lg:mx-0 lg:max-w-none">
               <PixelWeatherCard
-                weather={activeWeather}
+                weather={displayWeather}
                 selectedHour={selectedHour}
                 onSelectHour={handleSelectHour}
                 unit={unit}
@@ -634,6 +687,48 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {/* Clean Live / Bright / Rain / Storm / Snow preview strip */}
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium" style={{color: palette.backdropMuted}}>
+                  Scene preview
+                </span>
+                <div
+                  className="inline-flex h-8 items-center rounded-lg p-0.5"
+                  style={{
+                    backgroundColor: palette.backdropSurface,
+                    border: `1px solid ${palette.backdropBorder}`,
+                  }}
+                  role="group"
+                  aria-label="Scene weather preview"
+                >
+                  {(
+                    [
+                      {id: 'live', label: 'Live'},
+                      {id: 'bright', label: 'Bright'},
+                      {id: 'rain', label: 'Rain'},
+                      {id: 'storm', label: 'Storm'},
+                      {id: 'snow', label: 'Snow'},
+                    ] as const
+                  ).map((opt) => {
+                    const active = previewMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPreviewMode(opt.id)}
+                        className="h-7 whitespace-nowrap rounded-md px-2 text-xs font-medium transition-colors sm:px-2.5"
+                        style={{
+                          backgroundColor: active ? palette.backdropInk : 'transparent',
+                          color: active ? palette.backdropSurface : palette.backdropMuted,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
 
             {/* RIGHT: Clean Conditions & 7-Day Forecast */}
@@ -685,7 +780,13 @@ export default function App() {
                 style={{borderColor: palette.backdropBorder}}
               >
                 {[
-                  {label: 'Rain chance', value: `${activeHourPoint.precipProb}%`},
+                  {
+                    label: activeHourPoint.mood === 'snow' ? 'Snowfall' : 'Precipitation',
+                    value:
+                      activeHourPoint.precipitationMm > 0
+                        ? `${activeHourPoint.precipitationMm.toFixed(1)} mm`
+                        : `${activeHourPoint.precipProb}%`,
+                  },
                   {label: 'Wind', value: `${Math.round(activeHourPoint.windKph)} km/h`},
                   {label: 'Humidity', value: `${activeHourPoint.humidity}%`},
                   {label: 'UV index', value: activeHourPoint.uvIndex.toFixed(1)},
@@ -706,104 +807,19 @@ export default function App() {
                 ))}
               </div>
 
-              {/* 7-Day Forecast Rows */}
-              <div>
-                <div className="mb-3 flex items-center justify-between">
-                  <h2
-                    className="font-display text-base font-semibold"
-                    style={{color: palette.backdropInk}}
-                  >
-                    7-day outlook
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('widget')}
-                    className="text-xs font-semibold hover:underline"
-                    style={{color: palette.backdropInk}}
-                  >
-                    Customize home widget →
-                  </button>
-                </div>
-
-                <div
-                  className="divide-y"
-                  style={{borderColor: palette.backdropBorder}}
-                >
-                  {activeWeather.daily.map((day) => {
-                    const leftPct = ((day.tempMinC - weekMin) / weekSpan) * 100;
-                    const widthPct = Math.max(8, ((day.tempMaxC - day.tempMinC) / weekSpan) * 100);
-                    const iconType =
-                      [51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99].includes(day.weatherCode)
-                        ? 'rain'
-                        : [71, 73, 75, 77, 85, 86].includes(day.weatherCode)
-                        ? 'snow'
-                        : [2, 3, 45, 48].includes(day.weatherCode)
-                        ? 'cloud'
-                        : 'sun';
-
-                    return (
-                      <div
-                        key={day.date}
-                        className="grid grid-cols-[60px_28px_1fr_84px] items-center gap-3 py-3 text-sm"
-                        style={{borderColor: palette.backdropBorder}}
-                      >
-                        <span
-                          className="font-medium"
-                          style={{color: palette.backdropInk}}
-                        >
-                          {day.dayName}
-                        </span>
-                        <div className="flex items-center justify-center">
-                          <TimelineIcon
-                            type={iconType}
-                            color={palette.backdropInk}
-                            size={16}
-                          />
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span
-                            className="w-8 text-right font-mono text-xs tabular-nums"
-                            style={{color: palette.backdropMuted}}
-                          >
-                            {day.precipProbMax > 0 ? `${day.precipProbMax}%` : ''}
-                          </span>
-                          <div
-                            className="relative h-1.5 flex-1 overflow-hidden rounded-full"
-                            style={{backgroundColor: `${palette.backdropInk}1C`}}
-                          >
-                            <div
-                              className="absolute inset-y-0 rounded-full"
-                              style={{
-                                left: `${leftPct}%`,
-                                width: `${widthPct}%`,
-                                backgroundColor: palette.skyTop,
-                              }}
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-end gap-2 font-mono text-xs tabular-nums">
-                          <span style={{color: palette.backdropMuted}}>
-                            {convertTemp(day.tempMinC, unit)}°
-                          </span>
-                          <span
-                            className="font-semibold"
-                            style={{color: palette.backdropInk}}
-                          >
-                            {convertTemp(day.tempMaxC, unit)}°
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <WeeklyForecast
+                daily={activeWeather.daily}
+                unit={unit}
+                palette={palette}
+                onCustomizeWidget={() => setActiveTab('widget')}
+              />
             </section>
           </div>
         )}
 
-        {activeWeather && activeTab === 'widget' && (
+        {displayWeather && activeTab === 'widget' && (
           <WidgetStudioView
-            weather={activeWeather}
+            weather={displayWeather}
             selectedHour={selectedHour}
             onSelectHour={handleSelectHour}
             unit={unit}

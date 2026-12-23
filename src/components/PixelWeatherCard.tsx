@@ -1,39 +1,19 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {lerpPalette, SCENE_IMAGES, SCENE_PALETTES, type ScenePalette} from '../lib/palettes';
 import {drawMorphingTemp} from '../lib/pixelFont';
+import {
+  drawPrecipOverlay,
+  getDaySunProgress,
+  getNightMoonProgress,
+  getStormFlashLevel,
+} from '../lib/precipOverlay';
 import {convertTemp, formatHourShort} from '../lib/weatherService';
 import type {HourlyPoint, SceneMood, TemperatureUnit, WeatherData} from '../types/weather';
 import {TimelineIcon} from './TimelineIcon';
 
 const OVERLAY_W = 160;
 const OVERLAY_H = 160;
-const BANK_Y = 123; // Matches solid dark bank line inside extracted 640x640 PNGs (492/640 * 160)
-
-// Deterministic animated particles for living rain/snow/stars overlays on top of authentic pixel scenes
-function hash(n: number): number {
-  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
-  return s - Math.floor(s);
-}
-
-const RAIN_DROPS = Array.from({length: 56}, (_, i) => ({
-  x: hash(i * 11.3) * (OVERLAY_W + 40),
-  y: hash(i * 17.7) * BANK_Y,
-  len: 4 + Math.floor(hash(i * 23.1) * 5),
-  speed: 62 + hash(i * 29.3) * 42,
-}));
-
-const SNOW_FLAKES = Array.from({length: 54}, (_, i) => ({
-  x: hash(i * 7.3) * OVERLAY_W,
-  y: hash(i * 13.9) * BANK_Y,
-  speed: 9 + hash(i * 19.1) * 14,
-  drift: hash(i * 23.7) * Math.PI * 2,
-}));
-
-const TWINKLE_STARS = Array.from({length: 18}, (_, i) => ({
-  x: 12 + Math.floor(hash(i * 3.7) * 136),
-  y: 8 + Math.floor(hash(i * 5.9) * 52),
-  phase: hash(i * 9.1) * Math.PI * 2,
-}));
+const OVERLAY_SCALE = 2;
 
 interface PixelWeatherCardProps {
   weather: WeatherData;
@@ -57,6 +37,7 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
   className = '',
 }) => {
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef(false);
 
@@ -131,7 +112,9 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
     img.src = targetSceneUrl;
   }, [onCanvasReady, targetSceneUrl, displayTemp]);
 
-  // Animation refs for smooth palette color fade & morphing chunky pixel digits
+  // Animation refs for smooth palette color fade, orbiting sun/moon & morphing chunky pixel digits
+  const initialMoonP = getNightMoonProgress(selectedHour, weather.sunriseHour, weather.sunsetHour);
+  const initialSunP = getDaySunProgress(selectedHour, weather.sunriseHour, weather.sunsetHour);
   const animRef = useRef<{
     fromPalette: ScenePalette;
     toPalette: ScenePalette;
@@ -140,7 +123,13 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
     currTemp: string;
     tempStartMs: number;
     mood: SceneMood;
+    weatherCode: number;
+    precipitationMm: number;
     windKph: number;
+    targetMoonP: number;
+    currentMoonP: number;
+    targetSunP: number;
+    currentSunP: number;
   }>({
     fromPalette: targetPalette,
     toPalette: targetPalette,
@@ -149,7 +138,13 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
     currTemp: displayTemp,
     tempStartMs: 0,
     mood: activePoint.mood,
+    weatherCode: activePoint.weatherCode,
+    precipitationMm: activePoint.precipitationMm,
     windKph: activePoint.windKph,
+    targetMoonP: initialMoonP,
+    currentMoonP: initialMoonP,
+    targetSunP: initialSunP,
+    currentSunP: initialSunP,
   });
 
   useEffect(() => {
@@ -168,8 +163,22 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
       st.tempStartMs = now;
     }
     st.mood = activePoint.mood;
+    st.weatherCode = activePoint.weatherCode;
+    st.precipitationMm = activePoint.precipitationMm;
     st.windKph = activePoint.windKph;
-  }, [activePoint.mood, activePoint.windKph, displayTemp, targetPalette]);
+    st.targetMoonP = getNightMoonProgress(selectedHour, weather.sunriseHour, weather.sunsetHour);
+    st.targetSunP = getDaySunProgress(selectedHour, weather.sunriseHour, weather.sunsetHour);
+  }, [
+    activePoint.mood,
+    activePoint.precipitationMm,
+    activePoint.weatherCode,
+    activePoint.windKph,
+    displayTemp,
+    selectedHour,
+    targetPalette,
+    weather.sunriseHour,
+    weather.sunsetHour,
+  ]);
 
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   useEffect(() => {
@@ -188,93 +197,74 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
     if (!ctx) return;
 
     let rafId = 0;
-    let lastFrameTime = 0;
-    const startWall = performance.now();
+    let lastNow = performance.now();
+    const startWall = lastNow;
 
     const frame = (now: number) => {
-      const minDelta = prefersReducedMotion ? 500 : 32;
-      if (now - lastFrameTime >= minDelta) {
-        lastFrameTime = now;
-        const st = animRef.current;
-        const palT = prefersReducedMotion ? 1 : Math.min(1, (now - st.paletteStartMs) / 900);
-        const easedPalT = 1 - Math.pow(1 - palT, 2.2);
-        const palette = lerpPalette(st.fromPalette, st.toPalette, easedPalT);
-        const tempT = prefersReducedMotion ? 1 : Math.min(1, (now - st.tempStartMs) / 360);
-        const timeSec = prefersReducedMotion ? 0 : (now - startWall) / 1000;
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      const st = animRef.current;
+      const palT = prefersReducedMotion ? 1 : Math.min(1, (now - st.paletteStartMs) / 900);
+      const easedPalT = 1 - Math.pow(1 - palT, 2.2);
+      const palette = lerpPalette(st.fromPalette, st.toPalette, easedPalT);
+      const tempT = prefersReducedMotion ? 1 : Math.min(1, (now - st.tempStartMs) / 360);
+      const timeSec = (now - startWall) / 1000;
 
-        ctx.clearRect(0, 0, OVERLAY_W, OVERLAY_H);
-        ctx.imageSmoothingEnabled = false;
+      // Frame-rate-independent smooth sun & moon orbit glide
+      const orbitBlend = 1 - Math.exp(-9 * dt);
+      st.currentMoonP += (st.targetMoonP - st.currentMoonP) * orbitBlend;
+      st.currentSunP += (st.targetSunP - st.currentSunP) * orbitBlend;
 
-        // Subtle live rain streaks on rain/storm moods
-        if (st.mood === 'rain' || st.mood === 'storm') {
-          const count = st.mood === 'storm' ? RAIN_DROPS.length : 38;
-          ctx.fillStyle = palette.highlight;
-          ctx.globalAlpha = 0.55;
-          for (let i = 0; i < count; i++) {
-            const r = RAIN_DROPS[i];
-            const y = (r.y + timeSec * r.speed * (st.mood === 'storm' ? 1.25 : 0.95)) % BANK_Y;
-            const x = ((r.x - y * 0.42) % OVERLAY_W + OVERLAY_W) % OVERLAY_W;
-            for (let k = 0; k < r.len; k++) {
-              const py = Math.round(y + k);
-              if (py < BANK_Y) ctx.fillRect(Math.round(x - k * 0.4), py, 1, 1);
-            }
-          }
-          ctx.globalAlpha = 1;
+      ctx.setTransform(OVERLAY_SCALE, 0, 0, OVERLAY_SCALE, 0, 0);
+      ctx.clearRect(0, 0, OVERLAY_W, OVERLAY_H);
+      ctx.imageSmoothingEnabled = false;
 
-          // Subtle lightning shimmer in thunderstorm mode
-          if (st.mood === 'storm' && Math.sin(timeSec * 0.9) > 0.985) {
-            ctx.fillStyle = palette.highlight;
-            ctx.globalAlpha = 0.16;
-            ctx.fillRect(0, 0, OVERLAY_W, BANK_Y);
-            ctx.globalAlpha = 1;
-          }
+      drawPrecipOverlay({
+        ctx,
+        mood: st.mood,
+        weatherCode: st.weatherCode,
+        precipitationMm: st.precipitationMm,
+        windKph: st.windKph,
+        palette,
+        timeSec,
+        moonProgress: st.currentMoonP,
+        sunProgress: st.currentSunP,
+        suppressFlash: prefersReducedMotion,
+      });
+
+      // Kinetic morphing chunky pixel temperature digits (top-right slot)
+      drawMorphingTemp(
+        ctx,
+        st.prevTemp,
+        st.currTemp,
+        tempT,
+        OVERLAY_W - 8,
+        10,
+        2,
+        palette.highlight,
+        palette.ink
+      );
+
+      // Iconic split-second cream-negative inverted flash on thunderstorm lightning strikes
+      const flashLvl = getStormFlashLevel(timeSec, st.mood, prefersReducedMotion);
+      if (cardRef.current) {
+        if (flashLvl > 0.55) {
+          cardRef.current.style.filter = 'invert(0.9) sepia(0.22) saturate(0.85) brightness(1.05)';
+        } else if (flashLvl > 0.08) {
+          cardRef.current.style.filter = `brightness(${1 + flashLvl * 0.38})`;
+        } else {
+          cardRef.current.style.filter = '';
         }
-
-        // Gentle falling snowflakes on snow mood
-        if (st.mood === 'snow') {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.globalAlpha = 0.9;
-          for (let i = 0; i < SNOW_FLAKES.length; i++) {
-            const s = SNOW_FLAKES[i];
-            const y = (s.y + timeSec * s.speed) % BANK_Y;
-            const x = ((s.x + Math.sin(timeSec * 1.4 + s.drift) * 6) % OVERLAY_W + OVERLAY_W) % OVERLAY_W;
-            ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
-          }
-          ctx.globalAlpha = 1;
-        }
-
-        // Soft twinkling star accents on clear night & dusk
-        if (st.mood === 'night' || st.mood === 'dusk') {
-          ctx.fillStyle = palette.highlight;
-          for (let i = 0; i < TWINKLE_STARS.length; i++) {
-            const s = TWINKLE_STARS[i];
-            const tw = 0.5 + 0.5 * Math.sin(timeSec * 2.4 + s.phase);
-            if (tw > 0.72) {
-              ctx.globalAlpha = (tw - 0.72) * 2.8;
-              ctx.fillRect(s.x, s.y, 1, 1);
-            }
-          }
-          ctx.globalAlpha = 1;
-        }
-
-        // Kinetic morphing chunky pixel temperature digits (top-right slot)
-        drawMorphingTemp(
-          ctx,
-          st.prevTemp,
-          st.currTemp,
-          tempT,
-          OVERLAY_W - 8,
-          10,
-          2,
-          palette.highlight,
-          palette.ink
-        );
       }
+
       rafId = requestAnimationFrame(frame);
     };
 
     rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (cardRef.current) cardRef.current.style.filter = '';
+    };
   }, [prefersReducedMotion]);
 
   // Normalized bar heights from the day's actual temperature range
@@ -344,6 +334,7 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
 
   return (
     <div
+      ref={cardRef}
       className={`relative aspect-square w-full select-none overflow-hidden rounded-[28px] shadow-[0_24px_60px_-20px_rgba(12,20,34,0.38)] transition-colors duration-900 ease-out ${className}`}
       style={{backgroundColor: targetPalette.ink}}
     >
@@ -384,9 +375,9 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
         aria-hidden="true"
       />
 
-      {/* Smooth solid bank cover matched to palette.ink so crossfades look razor clean under timeline */}
+      {/* Smooth solid bank cover matched to palette.ink so crossfades & labels look razor clean */}
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[23%]"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[25.5%]"
         style={{
           backgroundColor: targetPalette.ink,
           transition: 'background-color 900ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -394,18 +385,18 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
         aria-hidden="true"
       />
 
-      {/* LAYER 3: Crisp Live Pixel Overlay Canvas (morphing temp digits + rain / snow / stars) */}
+      {/* LAYER 3: Crisp Live Pixel Overlay Canvas (morphing temp digits + live rain / snow / stars) */}
       <canvas
         ref={overlayCanvasRef}
-        width={OVERLAY_W}
-        height={OVERLAY_H}
-        className="pixelated pointer-events-none absolute inset-0 h-full w-full"
+        width={OVERLAY_W * OVERLAY_SCALE}
+        height={OVERLAY_H * OVERLAY_SCALE}
+        className="pixelated pointer-events-none absolute inset-0 z-10 h-full w-full"
         aria-hidden="true"
       />
 
       {/* Top-left location + condition label */}
       <div
-        className={`pointer-events-none absolute left-0 top-0 ${compactChrome ? 'p-4' : 'p-6 sm:p-7'}`}
+        className={`pointer-events-none absolute left-0 top-0 z-20 ${compactChrome ? 'p-4' : 'p-6 sm:p-7'}`}
         style={{maxWidth: '58%'}}
       >
         <h2
@@ -432,8 +423,8 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
 
       {/* Bottom Interactive 24-hour Scrubbing Timeline */}
       <div
-        className={`absolute inset-x-0 bottom-0 ${compactChrome ? 'px-3.5 pb-2.5' : 'px-5 pb-3.5 sm:px-7 sm:pb-4.5'}`}
-        style={{paddingTop: '10%'}}
+        className={`absolute inset-x-0 bottom-0 z-20 ${compactChrome ? 'px-3.5 pb-2' : 'px-4 pb-2.5 sm:px-7 sm:pb-4'}`}
+        style={{paddingTop: '4%'}}
       >
         <div
           ref={trackRef}
@@ -451,13 +442,13 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
           onKeyDown={handleKeyDown}
           className="group relative cursor-ew-resize touch-none outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-white/60"
         >
-          {/* Floating hour label + pixel weather icon hovering above selected bar */}
+          {/* Floating hour label + pixel weather icon hovering above selected bar (cleanly inside dark bank) */}
           <div
-            className="pointer-events-none relative mb-1.5 h-11 w-full"
+            className={`pointer-events-none relative mb-1 w-full ${compactChrome ? 'h-8' : 'h-8 sm:h-10'}`}
             aria-hidden="true"
           >
             <div
-              className="absolute bottom-0 flex flex-col items-center gap-1 transition-all duration-200 ease-out"
+              className="absolute bottom-0 flex flex-col items-center gap-0.5 transition-all duration-200 ease-out"
               style={{
                 left: `${indicatorLeftPct}%`,
                 transform: labelShift,
@@ -467,7 +458,7 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
                 className="whitespace-nowrap font-sans font-medium leading-none tracking-[-0.01em] tabular-nums transition-colors duration-700"
                 style={{
                   color: targetPalette.textPrimary,
-                  fontSize: compactChrome ? '0.68rem' : '0.82rem',
+                  fontSize: compactChrome ? '0.62rem' : 'clamp(0.62rem, 2.2vw, 0.78rem)',
                   textShadow: `0 1px 2px ${targetPalette.ink}`,
                 }}
               >
@@ -477,7 +468,7 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
                 <TimelineIcon
                   type={activePoint.icon}
                   color={targetPalette.highlight}
-                  size={compactChrome ? 18 : 24}
+                  size={compactChrome ? 16 : 19}
                 />
               </div>
             </div>
@@ -485,8 +476,9 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
 
           {/* 24 Vertical Temperature Bars */}
           <div
-            className="grid grid-cols-24 items-end gap-[3px] sm:gap-[4px]"
-            style={{height: compactChrome ? '24px' : '38px'}}
+            className={`grid grid-cols-24 items-end gap-[2.5px] sm:gap-[4px] ${
+              compactChrome ? 'h-[20px]' : 'h-[22px] sm:h-[34px]'
+            }`}
           >
             {weather.hourly.map((pt) => {
               const norm = (pt.tempC - minTemp) / (maxTemp - minTemp);
@@ -532,10 +524,10 @@ export const PixelWeatherCard: React.FC<PixelWeatherCardProps> = ({
 
           {/* Axis Labels */}
           <div
-            className="mt-1.5 grid grid-cols-24 font-sans font-medium leading-none tracking-tight tabular-nums transition-colors duration-700"
+            className="mt-1 grid grid-cols-24 font-sans font-medium leading-none tracking-tight tabular-nums transition-colors duration-700 sm:mt-1.5"
             style={{
               color: targetPalette.textSecondary,
-              fontSize: compactChrome ? '0.6rem' : '0.72rem',
+              fontSize: compactChrome ? '0.58rem' : 'clamp(0.58rem, 2vw, 0.72rem)',
             }}
           >
             <span className="col-span-6 whitespace-nowrap text-left">12 am</span>

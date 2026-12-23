@@ -4,6 +4,7 @@ export type SceneMood =
   | 'mist'
   | 'morning'
   | 'sunny'
+  | 'bright'
   | 'cloudy'
   | 'rain'
   | 'storm'

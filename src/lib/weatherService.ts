@@ -158,7 +158,7 @@ export function classifyMood(
   precipMm: number
 ): {mood: SceneMood; icon: TimelineIconType; isHatched: boolean} {
   const isRainy =
-    [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code) || precipMm >= 0.3;
+    [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code) || precipMm >= 0.1;
   const isStorm = [95, 96, 99].includes(code);
   const isSnow = [71, 73, 75, 77, 85, 86].includes(code);
   const isFog = [45, 48].includes(code);
@@ -176,6 +176,9 @@ export function classifyMood(
   if (isSunsetWindow) return {mood: 'sunset', icon: 'sunset', isHatched: false};
   if (isDuskWindow) return {mood: 'dusk', icon: 'moon', isHatched: false};
   if (isFog || isDawnWindow) return {mood: 'mist', icon: 'sun', isHatched: isFog};
+  if (hour === sunsetHour - 1 && (code === 0 || code === 1 || code === 2)) {
+    return {mood: 'bright', icon: 'sun', isHatched: code === 2};
+  }
   if (isCloudy) {
     return {
       mood: 'cloudy',
@@ -281,6 +284,8 @@ export async function fetchWeather(location: SavedLocation): Promise<WeatherData
         conditionLabel = `Sunset ${sunsetFormatted}`;
       } else if (h === sunriseHour && mood === 'mist') {
         conditionLabel = `Sunrise ${sunriseFormatted}`;
+      } else if (mood === 'bright') {
+        conditionLabel = 'Bright spells';
       }
 
       hourly.push({

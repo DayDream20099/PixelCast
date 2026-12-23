@@ -1,6 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {SCENE_IMAGES, SCENE_PALETTES} from '../lib/palettes';
 import {drawMorphingTemp} from '../lib/pixelFont';
+import {
+  drawPrecipOverlay,
+  getDaySunProgress,
+  getNightMoonProgress,
+  getStormFlashLevel,
+} from '../lib/precipOverlay';
 import {convertTemp, formatHourShort} from '../lib/weatherService';
 import type {TemperatureUnit, WeatherData} from '../types/weather';
 import {TimelineIcon} from './TimelineIcon';
@@ -12,7 +18,7 @@ interface MiniWidgetProps {
   selectedHour?: number;
 }
 
-/** 2×2 Compact Home Screen Widget using authentic crossfading pixel artwork */
+/** 2×2 Compact Home Screen Widget with live moving rain/snow scaled by precipitation amount */
 export const CompactWidget: React.FC<MiniWidgetProps> = ({
   weather,
   unit,
@@ -28,7 +34,10 @@ export const CompactWidget: React.FC<MiniWidgetProps> = ({
   const [prevUrl, setPrevUrl] = useState(sceneUrl);
   const [currUrl, setCurrUrl] = useState(sceneUrl);
   const [visible, setVisible] = useState(true);
-  const tempCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const latestRef = useRef({pt, palette, temp, hour, sunrise: weather.sunriseHour, sunset: weather.sunsetHour});
+  latestRef.current = {pt, palette, temp, hour, sunrise: weather.sunriseHour, sunset: weather.sunsetHour};
 
   useEffect(() => {
     if (sceneUrl === currUrl) return;
@@ -40,17 +49,50 @@ export const CompactWidget: React.FC<MiniWidgetProps> = ({
   }, [sceneUrl, currUrl]);
 
   useEffect(() => {
-    const c = tempCanvasRef.current;
+    const c = overlayRef.current;
     if (!c) return;
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, 160, 160);
-    ctx.imageSmoothingEnabled = false;
-    drawMorphingTemp(ctx, String(temp), String(temp), 1, 152, 12, 2, palette.highlight, palette.ink);
-  }, [temp, palette.highlight, palette.ink]);
+
+    let rafId = 0;
+    const start = performance.now();
+
+    const frame = (now: number) => {
+      const {pt: curPt, palette: curPal, temp: curTemp, hour: curH, sunrise, sunset} = latestRef.current;
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      ctx.clearRect(0, 0, 160, 160);
+      ctx.imageSmoothingEnabled = false;
+      const timeSec = (now - start) / 1000;
+      drawPrecipOverlay({
+        ctx,
+        mood: curPt.mood,
+        weatherCode: curPt.weatherCode,
+        precipitationMm: curPt.precipitationMm,
+        windKph: curPt.windKph,
+        palette: curPal,
+        timeSec,
+        moonProgress: getNightMoonProgress(curH, sunrise, sunset),
+        sunProgress: getDaySunProgress(curH, sunrise, sunset),
+        densityMultiplier: 0.72,
+      });
+      drawMorphingTemp(ctx, String(curTemp), String(curTemp), 1, 152, 12, 2, curPal.highlight, curPal.ink);
+      if (btnRef.current) {
+        const fl = getStormFlashLevel(timeSec, curPt.mood);
+        btnRef.current.style.filter =
+          fl > 0.55 ? 'invert(0.9) sepia(0.22) saturate(0.85) brightness(1.05)' : fl > 0.08 ? `brightness(${1 + fl * 0.35})` : '';
+      }
+      rafId = requestAnimationFrame(frame);
+    };
+    rafId = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (btnRef.current) btnRef.current.style.filter = '';
+    };
+  }, []);
 
   return (
     <button
+      ref={btnRef}
       type="button"
       onClick={onClick}
       className="group relative aspect-square w-full overflow-hidden rounded-[22px] text-left shadow-[0_14px_32px_-12px_rgba(12,20,34,0.35)] transition-all duration-700 hover:scale-[1.015] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
@@ -77,9 +119,9 @@ export const CompactWidget: React.FC<MiniWidgetProps> = ({
         style={{backgroundColor: palette.ink}}
       />
       <canvas
-        ref={tempCanvasRef}
-        width={160}
-        height={160}
+        ref={overlayRef}
+        width={320}
+        height={320}
         className="pixelated pointer-events-none absolute inset-0 h-full w-full"
       />
       <div className="pointer-events-none absolute inset-x-0 top-0 p-3.5" style={{maxWidth: '62%'}}>
@@ -109,7 +151,7 @@ export const CompactWidget: React.FC<MiniWidgetProps> = ({
   );
 };
 
-/** 4×2 Medium Home Screen Widget Strip using authentic crossfading pixel artwork */
+/** 4×2 Medium Home Screen Widget Strip with live moving rain/snow scaled by precipitation amount */
 export const MediumWidget: React.FC<MiniWidgetProps> = ({
   weather,
   unit,
@@ -125,6 +167,10 @@ export const MediumWidget: React.FC<MiniWidgetProps> = ({
   const [prevUrl, setPrevUrl] = useState(sceneUrl);
   const [currUrl, setCurrUrl] = useState(sceneUrl);
   const [visible, setVisible] = useState(true);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const latestRef = useRef({pt, palette, hour, sunrise: weather.sunriseHour, sunset: weather.sunsetHour});
+  latestRef.current = {pt, palette, hour, sunrise: weather.sunriseHour, sunset: weather.sunsetHour};
 
   useEffect(() => {
     if (sceneUrl === currUrl) return;
@@ -135,18 +181,60 @@ export const MediumWidget: React.FC<MiniWidgetProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [sceneUrl, currUrl]);
 
+  useEffect(() => {
+    const c = overlayRef.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const start = performance.now();
+
+    const frame = (now: number) => {
+      const {pt: curPt, palette: curPal, hour: curH, sunrise, sunset} = latestRef.current;
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      ctx.clearRect(0, 0, 160, 160);
+      ctx.imageSmoothingEnabled = false;
+      const timeSec = (now - start) / 1000;
+      drawPrecipOverlay({
+        ctx,
+        mood: curPt.mood,
+        weatherCode: curPt.weatherCode,
+        precipitationMm: curPt.precipitationMm,
+        windKph: curPt.windKph,
+        palette: curPal,
+        timeSec,
+        moonProgress: getNightMoonProgress(curH, sunrise, sunset),
+        sunProgress: getDaySunProgress(curH, sunrise, sunset),
+        densityMultiplier: 0.78,
+      });
+      if (btnRef.current) {
+        const fl = getStormFlashLevel(timeSec, curPt.mood);
+        btnRef.current.style.filter =
+          fl > 0.55 ? 'invert(0.9) sepia(0.22) saturate(0.85) brightness(1.05)' : fl > 0.08 ? `brightness(${1 + fl * 0.35})` : '';
+      }
+      rafId = requestAnimationFrame(frame);
+    };
+    rafId = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (btnRef.current) btnRef.current.style.filter = '';
+    };
+  }, []);
+
   const nextHours = Array.from({length: 5}, (_, i) => weather.hourly[(hour + i + 1) % 24]);
   const today = weather.daily[0];
 
   return (
     <button
+      ref={btnRef}
       type="button"
       onClick={onClick}
       className="relative flex w-full overflow-hidden rounded-[22px] text-left shadow-[0_14px_32px_-12px_rgba(12,20,34,0.35)] transition-all duration-700 hover:scale-[1.01] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
       style={{backgroundColor: palette.ink, aspectRatio: '2.15 / 1'}}
       aria-label={`${weather.location.name} medium home widget`}
     >
-      {/* Left live pixel scene crop */}
+      {/* Left live pixel scene crop + moving rain/snow overlay */}
       <div className="relative h-full w-[45%] shrink-0 overflow-hidden">
         <img
           src={prevUrl}
@@ -162,6 +250,12 @@ export const MediumWidget: React.FC<MiniWidgetProps> = ({
           draggable={false}
           className="pixelated absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-900 ease-out"
           style={{opacity: visible ? 1 : 0}}
+        />
+        <canvas
+          ref={overlayRef}
+          width={320}
+          height={320}
+          className="pixelated pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
         />
         <div
           className="pointer-events-none absolute inset-y-0 right-0 w-10 transition-colors duration-900"
