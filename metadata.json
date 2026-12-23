@@ -1,0 +1,6 @@
+{
+  "name": "PixelCast",
+  "description": "Real-time pixel-art weather app and installable home screen widget with animated dithered landscapes and hourly scrubbing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
